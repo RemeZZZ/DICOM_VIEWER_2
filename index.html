@@ -1,0 +1,464 @@
+<!DOCTYPE html>
+<html>
+
+<head>
+    <meta charset="UTF-8">
+    <script src="https://cdn.jsdelivr.net/npm/hammerjs@2.0.8/hammer.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/cornerstone-core/dist/cornerstone.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/dicom-parser/dist/dicomParser.min.js"></script>
+    <script
+        src="https://cdn.jsdelivr.net/npm/cornerstone-wado-image-loader/dist/cornerstoneWADOImageLoader.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/cornerstone-math/dist/cornerstoneMath.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/cornerstone-tools/dist/cornerstoneTools.min.js"></script>
+
+    <style>
+        body {
+            margin: 20px;
+            background-color: #f0f0f0;
+        }
+
+        .container {
+            max-width: 800px;
+            margin: 0 auto;
+            background-color: white;
+            padding: 20px;
+            border-radius: 10px;
+            box-shadow: 0 0 10px rgba(0, 0, 0, 0.1);
+        }
+
+        .toolbar {
+            margin: 15px 0;
+            padding: 15px;
+            background-color: #f5f5f5;
+            border-radius: 5px;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+
+        .toolbar button {
+            padding: 8px 20px;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            border-radius: 4px;
+            cursor: pointer;
+            transition: background-color 0.3s;
+        }
+
+        .toolbar button:hover {
+            background-color: #0056b3;
+        }
+
+        .toolbar button.active {
+            background-color: #0056b3;
+            font-weight: bold;
+            box-shadow: inset 0 0 5px rgba(0, 0, 0, 0.2);
+        }
+
+        #dicomImage {
+            width: 512px;
+            height: 512px;
+            background-color: #000;
+            margin: 0 auto;
+            display: block;
+        }
+
+        #measurementInfo {
+            margin-top: 15px;
+            padding: 15px;
+            background-color: #e9ecef;
+            border-radius: 5px;
+            font-family: monospace;
+            min-height: 80px;
+        }
+
+        .file-input {
+            margin: 15px 0;
+            padding: 10px;
+            background-color: #f8f9fa;
+            border-radius: 5px;
+        }
+
+        .metadata {
+            margin-top: 15px;
+            padding: 15px;
+            background-color: #f8f9fa;
+            border-radius: 5px;
+            font-size: 14px;
+        }
+
+        .metadata h3 {
+            margin-top: 0;
+        }
+
+        .error {
+            background-color: #f8d7da;
+            color: #721c24;
+            padding: 10px;
+            border-radius: 5px;
+            margin: 10px 0;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="container">
+        <h2>DICOM</h2>
+
+        <div class="file-input">
+            <input type="file" id="dicomFile" accept=".dcm,.dicom" />
+        </div>
+
+        <div class="toolbar">
+            <button id="zoomTool" class="active">Зум</button>
+            <button id="panTool">Перетаскивание</button>
+            <button id="lengthTool">Линейка</button>
+            <button id="clearMeasurements">Очистка</button>
+            <button id="resetView">Сброс</button>
+        </div>
+
+        <div id="dicomImage"></div>
+
+        <div id="measurementInfo">
+            Измерения будут отображаться здесь...
+        </div>
+
+        <div class="metadata">
+            <h3>Информация о DICOM файле:</h3>
+            <div id="dicomMetadata">
+                Загрузите DICOM файл для просмотра метаданных
+            </div>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', function () {
+            const cornerstone = window.cornerstone;
+            const cornerstoneTools = window.cornerstoneTools;
+            const cornerstoneMath = window.cornerstoneMath;
+            const cornerstoneWADOImageLoader = window.cornerstoneWADOImageLoader;
+            const dicomParser = window.dicomParser;
+
+            cornerstoneWADOImageLoader.external.cornerstone = cornerstone;
+            cornerstoneWADOImageLoader.external.dicomParser = dicomParser;
+
+            const config = {
+                webWorkerPath: 'https://cdn.jsdelivr.net/npm/cornerstone-wado-image-loader@3.0.0/dist/cornerstoneWADOImageLoaderWebWorker.min.js',
+                taskConfiguration: {
+                    'decodeTask': {
+                        codecsPath: 'https://cdn.jsdelivr.net/npm/cornerstone-wado-image-loader@3.0.0/dist/cornerstoneWADOImageLoaderCodecs.min.js'
+                    }
+                }
+            };
+
+            cornerstoneWADOImageLoader.webWorkerManager.initialize(config);
+
+
+            cornerstoneTools.external.cornerstone = cornerstone;
+            cornerstoneTools.external.cornerstoneMath = cornerstoneMath;
+
+
+            cornerstoneTools.init({
+                mouseEnabled: true,
+                touchEnabled: true,
+                globalToolSyncEnabled: true,
+                showSVGCursors: true,
+            });
+
+
+            const element = document.getElementById('dicomImage');
+            cornerstone.enable(element);
+
+
+            let currentPixelSpacing = null;
+            let currentImageId = null;
+
+
+            initTools();
+
+            document.getElementById('dicomFile').addEventListener('change', handleFileSelect);
+            document.getElementById('zoomTool').addEventListener('click', function () {
+                setActiveTool('Zoom', this);
+            });
+            document.getElementById('panTool').addEventListener('click', function () {
+                setActiveTool('Pan', this);
+            });
+            document.getElementById('lengthTool').addEventListener('click', function () {
+                setActiveTool('Length', this);
+            });
+            document.getElementById('clearMeasurements').addEventListener('click', clearMeasurements);
+            document.getElementById('resetView').addEventListener('click', resetView);
+
+            function initTools() {
+                try {
+                    cornerstoneTools.addTool(cornerstoneTools.ZoomTool, {
+                        configuration: {
+                            minScale: 0.1,
+                            maxScale: 20.0
+                        }
+                    });
+
+                    cornerstoneTools.addTool(cornerstoneTools.PanTool);
+
+                    cornerstoneTools.addTool(cornerstoneTools.LengthTool, {
+                        name: 'Length',
+                        configuration: {
+                            getTextCallback: function (data) {
+                                if (!data || !data.length) return '';
+
+
+                                if (currentPixelSpacing && currentPixelSpacing.row && currentPixelSpacing.column) {
+
+                                    const lengthInMm = data.length * ((currentPixelSpacing.row + currentPixelSpacing.column) / 2);
+                                    const lengthInCm = lengthInMm / 10;
+
+
+                                    let precision = 2;
+                                    if (lengthInCm < 0.1) precision = 3;
+                                    if (lengthInCm >= 10) precision = 1;
+
+                                    return `${lengthInCm.toFixed(precision)} см (${data.length.toFixed(1)} px)`;
+                                } else {
+
+                                    return `${data.length.toFixed(1)} px (Pixel Spacing не найден)`;
+                                }
+                            },
+                            color: 'yellow',
+                            lineWidth: 2,
+                            shadow: true,
+                            textBoxFontColor: 'yellow',
+                            textBoxBackgroundColor: 'rgba(0, 0, 0, 0.7)',
+                            textBoxPadding: 5
+                        }
+                    });
+
+
+                    setActiveTool('Zoom', document.getElementById('zoomTool'));
+
+                    console.log('Инструменты успешно инициализированы');
+                } catch (error) {
+                    console.error('Ошибка при инициализации инструментов:', error);
+                }
+            }
+
+            function handleFileSelect(e) {
+                const file = e.target.files[0];
+                if (!file) return;
+
+                currentPixelSpacing = null;
+                currentImageId = null;
+
+                const imageId = URL.createObjectURL(file);
+
+                const dicomImageId = 'wadouri:' + imageId;
+                currentImageId = dicomImageId;
+
+                cornerstone.loadImage(dicomImageId).then(function (image) {
+                    cornerstone.displayImage(element, image);
+
+                    setActiveTool('Zoom', document.getElementById('zoomTool'));
+
+                    extractDicomMetadata(image);
+
+                    console.log('Изображение успешно загружено:', image);
+
+                    clearMeasurements();
+
+                }).catch(function (error) {
+                    console.error('Ошибка при загрузке изображения:', error);
+                    updateMeasurementInfo(`<div class="error">Ошибка загрузки: ${error.message}</div>`);
+                });
+            }
+
+            function extractDicomMetadata(image) {
+                try {
+                    const pixelSpacing = image.data.string('x00280030');
+
+                    let metadataHtml = `
+                        <strong>Основная информация:</strong><br>
+                        Размер: ${image.width} × ${image.height} пикселей<br>
+                        Bit Depth: ${image.data.uint16('x00280100') || 'N/A'}<br>
+                    `;
+
+                    if (pixelSpacing) {
+                        const spacingValues = pixelSpacing.split('\\');
+                        if (spacingValues.length >= 2) {
+                            const rowSpacing = parseFloat(spacingValues[0]);
+                            const columnSpacing = parseFloat(spacingValues[1]);
+
+                            currentPixelSpacing = {
+                                row: rowSpacing,
+                                column: columnSpacing
+                            };
+
+                            metadataHtml += `
+                                Pixel Spacing: ${rowSpacing} × ${columnSpacing} мм<br>
+                                Физический размер: ${(image.width * columnSpacing / 10).toFixed(1)} × ${(image.height * rowSpacing / 10).toFixed(1)} см<br>
+                            `;
+
+                            updateMeasurementInfo(`Pixel Spacing найден: ${rowSpacing}×${columnSpacing} мм. Линейка будет отображать измерения в сантиметрах.`);
+                        }
+                    } else {
+                        metadataHtml += `Pixel Spacing: <span style="color: red;">Не найден (измерения будут в пикселях)</span><br>`;
+                        updateMeasurementInfo(`Pixel Spacing не найден в DICOM метаданных. Измерения будут отображаться только в пикселях.`);
+                    }
+
+                    const patientName = image.data.string('x00100010') || 'Не указано';
+                    const studyDate = image.data.string('x00080020') || 'Не указано';
+                    const modality = image.data.string('x00080060') || 'Не указано';
+                    const studyDescription = image.data.string('x00081030') || 'Не указано';
+
+                    metadataHtml += `
+                        <br><strong>Клиническая информация:</strong><br>
+                        Имя пациента: ${patientName}<br>
+                        Дата исследования: ${studyDate}<br>
+                        Модальность: ${modality}<br>
+                        Описание: ${studyDescription}<br>
+                    `;
+
+                    document.getElementById('dicomMetadata').innerHTML = metadataHtml;
+
+                } catch (error) {
+                    console.error('Ошибка при извлечении метаданных:', error);
+                    document.getElementById('dicomMetadata').innerHTML =
+                        `<div class="error">Ошибка чтения метаданных DICOM: ${error.message}</div>`;
+                }
+            }
+
+            function calculateRealWorldLength(pixelLength) {
+                console.log(currentPixelSpacing)
+                if (!currentPixelSpacing || !currentPixelSpacing.row || !currentPixelSpacing.column) {
+                    return null;
+                }
+
+                const averagePixelSpacing = (currentPixelSpacing.row + currentPixelSpacing.column) / 2;
+
+                const lengthInMm = pixelLength * averagePixelSpacing;
+                const lengthInCm = lengthInMm / 10;
+
+                return {
+                    cm: lengthInCm,
+                    mm: lengthInMm,
+                    pixels: pixelLength
+                };
+            }
+
+            function setActiveTool(toolName, buttonElement) {
+                document.querySelectorAll('.toolbar button').forEach(btn => {
+                    btn.classList.remove('active');
+                });
+
+                if (buttonElement) {
+                    buttonElement.classList.add('active');
+                }
+
+                cornerstoneTools.setToolDisabled('Zoom');
+                cornerstoneTools.setToolDisabled('Pan');
+                cornerstoneTools.setToolDisabled('Length');
+
+                let activationOptions = { mouseButtonMask: 1 };
+
+                switch (toolName) {
+                    case 'Zoom':
+                        cornerstoneTools.setToolActive('Zoom', activationOptions);
+                        updateMeasurementInfo('Zoom Tool: Используйте колесо мыши для масштабирования или ЛКМ + перетаскивание');
+                        break;
+                    case 'Pan':
+                        cornerstoneTools.setToolActive('Pan', activationOptions);
+                        updateMeasurementInfo('Pan Tool: ЛКМ + перетаскивание для перемещения изображения');
+                        break;
+                    case 'Length':
+                        cornerstoneTools.setToolActive('Length', activationOptions);
+                        updateMeasurementInfo('Ruler Tool: Кликните и перетащите для измерения расстояния в сантиметрах');
+                        break;
+                }
+            }
+
+            function updateMeasurementInfo(message) {
+                document.getElementById('measurementInfo').innerHTML = message;
+            }
+
+            function clearMeasurements() {
+                try {
+                    const toolState = cornerstoneTools.getToolState(element, 'length');
+
+                    if (toolState && toolState.data && toolState.data.length > 0) {
+                        toolState.data.length = 0;
+
+                        cornerstone.updateImage(element);
+
+                        updateMeasurementInfo('Все измерения удалены');
+                    } else {
+                        updateMeasurementInfo('Нет измерений для удаления');
+                    }
+                } catch (error) {
+                    console.error('Ошибка при очистке измерений:', error);
+                    updateMeasurementInfo(`<div class="error">Ошибка при очистке измерений: ${error.message}</div>`);
+                }
+            }
+
+            function resetView() {
+                try {
+                    cornerstone.reset(element);
+
+                    setActiveTool('Zoom', document.getElementById('zoomTool'));
+
+                    updateMeasurementInfo('Вид сброшен. Используйте Zoom Tool для масштабирования.');
+                } catch (error) {
+                    console.error('Ошибка при сбросе вида:', error);
+                }
+            }
+
+            element.addEventListener(cornerstoneTools.EVENTS.MEASUREMENT_ADDED, function (e) {
+                if (e.detail.toolName === 'Length') {
+                    showMeasurementDetails(e.detail);
+                }
+            });
+
+            element.addEventListener(cornerstoneTools.EVENTS.MEASUREMENT_MODIFIED, function (e) {
+                if (e.detail.toolName === 'Length') {
+                    showMeasurementDetails(e.detail);
+                }
+            });
+
+            function showMeasurementDetails(measurementData) {
+                try {
+                    if (measurementData && measurementData.length) {
+                        const pixelLength = measurementData.length;
+                        const start = measurementData.handles.start;
+                        const end = measurementData.handles.end;
+
+                        const realWorldLength = calculateRealWorldLength(pixelLength);
+
+                        let info = `<strong>Измерение длины:</strong><br>`;
+
+                        if (realWorldLength) {
+                            info += `
+                                <strong>Длина:</strong> ${realWorldLength.cm.toFixed(2)} см<br>
+                                <strong>В миллиметрах:</strong> ${realWorldLength.mm.toFixed(1)} мм<br>
+                                <strong>В пикселях:</strong> ${realWorldLength.pixels.toFixed(1)} px<br>
+                            `;
+                        } else {
+                            info += `
+                                <strong>Длина:</strong> ${pixelLength.toFixed(1)} пикселей<br>
+                                <span style="color: orange;">Pixel Spacing не найден в метаданных DICOM</span><br>
+                            `;
+                        }
+
+                        info += `
+                            <strong>Начальная точка:</strong> X: ${Math.round(start.x)}, Y: ${Math.round(start.y)}<br>
+                            <strong>Конечная точка:</strong> X: ${Math.round(end.x)}, Y: ${Math.round(end.y)}
+                        `;
+
+                        updateMeasurementInfo(info);
+                    }
+                } catch (error) {
+                    console.error('Ошибка при отображении деталей измерения:', error);
+                }
+            }
+        });
+    </script>
+</body>
+
+</html>
